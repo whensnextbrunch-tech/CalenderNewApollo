@@ -35,7 +35,12 @@ h3{font-size:.95rem;margin:16px 0 4px}
 <body>
 <p id="msg" role="alert"></p>
 
-<main id="app">
+<form id="unlock" hidden style="max-width:340px;margin:60px auto;padding:16px">
+  <label>Password (asked once on this computer)<input id="key" type="password" required></label>
+  <button class="primary">Open calendar</button>
+</form>
+
+<main id="app" hidden>
   <div>
     <section>
       <h2>Add visit</h2>
@@ -76,8 +81,9 @@ const SUPABASE_URL = 'https://dmsuepwslolydzutcthd.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Hkmb_8i2Zcwx4qQwohwVeQ_xAm9yn4l';
 
 const $ = id => document.getElementById(id);
-// The private key is the part after # in your bookmark. Never write it in this file.
-const APP_KEY = decodeURIComponent(location.hash.slice(1));
+// The password is typed once and remembered in this browser. Never write it in this file.
+let APP_KEY = '';
+try { APP_KEY = localStorage.getItem('visitKey') || ''; } catch {}
 const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: {persistSession: false},
   global: {headers: {'x-app-key': APP_KEY}}
@@ -155,7 +161,16 @@ $('add').onsubmit = async e => {
 };
 
 $('entry').value = $('day').value = todayStr();
-if (APP_KEY) load(); else { $('app').hidden = true; say('Open this page using your private bookmark link.'); }
+if (APP_KEY) { $('app').hidden = false; load(); } else $('unlock').hidden = false;
+$('unlock').onsubmit = async e => {
+  e.preventDefault();
+  const key = $('key').value.trim();
+  const test = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth: {persistSession: false}, global: {headers: {'x-app-key': key}}});
+  const {data, error} = await test.rpc('has_key');
+  if (error || !data) return say(error ? 'Could not check: ' + error.message : 'Wrong password.');
+  try { localStorage.setItem('visitKey', key); } catch {}
+  location.reload();
+};
 setInterval(() => { if (APP_KEY && !document.hidden) load(); }, 30000);
 </script>
 </body>
