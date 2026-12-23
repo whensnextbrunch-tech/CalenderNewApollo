@@ -59,12 +59,7 @@ h3{font-size:.95rem;margin:16px 0 4px}
           <label>Date of entry<input id="entry" type="date"></label>
           <label>Date of work<input id="work" type="date"></label>
         </div>
-        <label>Type of work<select id="type">
-          <option value="">Not set</option>
-          <option>Physio</option><option>Strapping</option><option>MRI</option>
-          <option>Xray</option><option>Procedure</option><option>Other</option>
-        </select></label>
-        <label id="otherWrap" hidden><span id="otherLabel">Other type</span><input id="other"></label>
+        <label>Type of work<input id="type"></label>
         <button class="primary">Add visit</button>
       </form>
     </section>
@@ -158,42 +153,23 @@ function row(v, inLog){
   return el;
 }
 
-// Procedure and Other show a text box for the details
-function detail(type, wrap, label){
-  wrap.hidden = type !== 'Other' && type !== 'Procedure';
-  label.textContent = type === 'Procedure' ? 'Which procedure?' : 'Other type';
-}
-function workType(type, text){
-  const x = text.trim();
-  if (type === 'Procedure') return x ? 'Procedure: ' + x : type;
-  return type === 'Other' ? x || type : type;
-}
-
 function editRow(el, v){
   const f = document.createElement('form'); f.style.width = '100%';
   f.append(...[...$('add').children].filter(c => c.tagName !== 'BUTTON').map(c => c.cloneNode(true)));
   const q = id => f.querySelector('[data-f="' + id + '"]');
   f.querySelectorAll('[id]').forEach(x => { x.dataset.f = x.id; x.removeAttribute('id'); });
-  const proc = (v.work_type || '').startsWith('Procedure: ');
-  const saved = proc ? 'Procedure' : v.work_type || '';
-  const known = [...q('type').options].some(o => (o.value || (o.text === 'Not set' ? '' : o.text)) === saved);
   q('name').value = v.name || ''; q('phone').value = v.phone || '';
   q('entry').value = v.entry_date || ''; q('work').value = v.work_date || '';
-  q('type').value = known ? saved : 'Other';
-  q('other').value = proc ? v.work_type.slice(11) : known ? '' : v.work_type;
-  const show = () => detail(q('type').value, q('otherWrap'), q('otherLabel'));
-  q('type').onchange = () => { q('other').value = ''; show(); };
-  show();
+  q('type').value = v.work_type || '';
   const save = Object.assign(document.createElement('button'), {textContent: 'Save', className: 'primary'});
   const cancel = Object.assign(document.createElement('button'), {textContent: 'Cancel', type: 'button', onclick: render});
   const bar = document.createElement('div'); bar.className = 'acts'; bar.style.marginTop = '8px';
   bar.append(cancel); f.append(save, bar);
   f.onsubmit = e => {
     e.preventDefault();
-    const type = workType(q('type').value, q('other').value);
     save.disabled = true;
     saveEdit(v, {name: q('name').value.trim(), phone: q('phone').value.trim(),
-      entry_date: q('entry').value || null, work_date: q('work').value || null, work_type: type});
+      entry_date: q('entry').value || null, work_date: q('work').value || null, work_type: q('type').value.trim()});
   };
   el.replaceChildren(f);
 }
@@ -277,17 +253,14 @@ async function change(query){
   await load();
 }
 
-$('type').onchange = () => { $('other').value = ''; detail($('type').value, $('otherWrap'), $('otherLabel')); };
-
 $('add').onsubmit = async e => {
   e.preventDefault();
-  const type = workType($('type').value, $('other').value);
   const v = {name: $('name').value.trim(), phone: $('phone').value.trim(),
-    entry_date: $('entry').value || null, work_date: $('work').value || null, work_type: type};
+    entry_date: $('entry').value || null, work_date: $('work').value || null, work_type: $('type').value.trim()};
   if (!v.name && !v.phone && !v.work_date && !v.work_type) return say('Fill in at least one detail.');
   const {error} = await db.from('visits').insert(v);
   if (error) return say('Not saved: ' + error.message);
-  e.target.reset(); $('entry').value = todayStr(); $('otherWrap').hidden = true;
+  e.target.reset(); $('entry').value = todayStr();
   await load();
 };
 
