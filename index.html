@@ -24,6 +24,8 @@ button{cursor:pointer}
 .row{display:flex;gap:10px;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
 .row small{display:block;color:var(--mute)}
 .row.done b{text-decoration:line-through}
+.row.old{opacity:.45}
+.row.gone>div:first-child{opacity:.45}
 .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;align-self:center}
 .late h3{color:var(--late)}
 h3{font-size:.95rem;margin:16px 0 4px}
@@ -67,16 +69,16 @@ h3{font-size:.95rem;margin:16px 0 4px}
       </form>
     </section>
     <section style="margin-top:16px">
-      <h2>Log for the day</h2>
-      <label>Day<input id="day" type="date"></label>
+      <h2>Added today</h2>
       <div id="log"></div>
     </section>
   </div>
   <section class="right">
-    <h2><button id="pick" type="button" aria-expanded="false">Pending today ▾</button></h2>
+    <h2>Pending <button id="pick" type="button" aria-expanded="false">today ▾</button></h2>
     <div id="cal" hidden>
       <div class="nav"><button type="button" id="prev" aria-label="Previous month">‹</button><b id="month"></b><button type="button" id="next" aria-label="Next month">›</button></div>
       <div id="grid"></div>
+      <button type="button" id="back" style="width:100%;margin:8px 0">Show today</button>
     </div>
     <div id="today"></div>
     <h3>Completed work</h3><div id="completed"></div>
@@ -102,11 +104,12 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
 const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,10); };
 let visits = [];
 let sel = null, shown = todayStr().slice(0,7);  // sel null means today
+const localDay = s => { const d = new Date(s); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,10); };
 const say = t => $('msg').textContent = t || '';
 
-function row(v){
+function row(v, inLog){
   const el = document.createElement('div');
-  el.className = 'row' + (v.done ? ' done' : '');
+  el.className = 'row' + (v.done ? ' done' : '') + (v.replaced ? ' old' : '') + (v.deleted ? ' gone' : '');
   const info = document.createElement('div');
   const b = document.createElement('b'); b.textContent = v.name || 'No name';
   const s = document.createElement('small');
@@ -121,10 +124,20 @@ function row(v){
   del.onclick = async () => {
     const pin = prompt('Password to delete ' + (v.name || 'this visit'));
     if (pin === null) return;
-    const {data, error} = await db.rpc('delete_visit', {visit_id: v.id, pin});
+    const {data, error} = await db.rpc('soft_delete_visit', {visit_id: v.id, pin});
     if (error || !data) return say(error ? 'Not deleted: ' + error.message : 'Wrong password. Not deleted.');
     await load();
   };
+  if (v.replaced){
+    // earlier version of an edited entry: shown in the log only, no buttons
+  } else if (v.deleted){
+    if (inLog) acts.append(Object.assign(document.createElement('button'), {textContent: 'Undelete',
+      onclick: () => change(db.from('visits').update({deleted: false}).eq('id', v.id))}));
+  } else if (inLog){
+    const edit = Object.assign(document.createElement('button'), {textContent: 'Edit'});
+    edit.onclick = () => editRow(el, v);
+    acts.append(edit, del);
+  } else {
   acts.append(done);
   if (!v.done){
     const later = document.createElement('button');
@@ -139,24 +152,64 @@ function row(v){
       acts.replaceChildren(date, save, cancel);
     };
     acts.append(later);
+  } else acts.append(del);
   }
-  acts.append(del);
   el.append(info, acts);
   return el;
 }
 
-function fill(id, list, empty){
-  $(id).replaceChildren(...list.map(row));
+function editRow(el, v){
+  const f = document.createElement('form'); f.style.width = '100%';
+  f.append(...[...$('add').children].filter(c => c.tagName !== 'BUTTON').map(c => c.cloneNode(true)));
+  const q = id => f.querySelector('[data-f="' + id + '"]');
+  f.querySelectorAll('[id]').forEach(x => { x.dataset.f = x.id; x.removeAttribute('id'); });
+  const known = [...q('type').options].some(o => (o.value || (o.text === 'Not set' ? '' : o.text)) === (v.work_type || ''));
+  q('name').value = v.name || ''; q('phone').value = v.phone || '';
+  q('entry').value = v.entry_date || ''; q('work').value = v.work_date || '';
+  q('type').value = known ? v.work_type || '' : 'Other';
+  q('other').value = known ? '' : v.work_type;
+  q('otherWrap').hidden = q('type').value !== 'Other';
+  q('type').onchange = () => q('otherWrap').hidden = q('type').value !== 'Other';
+  const save = Object.assign(document.createElement('button'), {textContent: 'Save', className: 'primary'});
+  const cancel = Object.assign(document.createElement('button'), {textContent: 'Cancel', type: 'button', onclick: render});
+  const bar = document.createElement('div'); bar.className = 'acts'; bar.style.marginTop = '8px';
+  bar.append(cancel); f.append(save, bar);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const type = q('type').value === 'Other' ? q('other').value.trim() || 'Other' : q('type').value;
+    save.disabled = true;
+    saveEdit(v, {name: q('name').value.trim(), phone: q('phone').value.trim(),
+      entry_date: q('entry').value || null, work_date: q('work').value || null, work_type: type});
+  };
+  el.replaceChildren(f);
+}
+
+// Keep the old version (marked replaced) and add the edited one as a new entry.
+// The old one is marked first, so nothing is duplicated if the database refuses.
+async function saveEdit(v, next){
+  if (Object.keys(next).every(k => (next[k] || '') === (v[k] || ''))) return render();
+  const mark = value => db.from('visits').update({replaced: value}).eq('id', v.id);
+  let {error} = await mark(true);
+  if (!error){
+    ({error} = await db.from('visits').insert({...next, done: v.done, done_date: v.done_date || null}));
+    if (error) await mark(false);
+  }
+  await load();
+  if (error) say('Not saved: ' + error.message);
+}
+
+function fill(id, list, empty, inLog){
+  $(id).replaceChildren(...list.map(v => row(v, inLog)));
   if (!list.length) $(id).textContent = empty;
 }
 
 function render(){
-  const t = todayStr(), day = $('day').value, open = visits.filter(v => !v.done);
-  fill('log', visits.filter(v => (v.work_date || v.entry_date) === day), 'No visits for this day.');
+  const t = todayStr(), live = visits.filter(v => !v.replaced && !v.deleted), open = live.filter(v => !v.done);
+  fill('log', visits.filter(v => localDay(v.created_at) === t), 'Nothing added today.', true);
   const d = sel || t;
-  $('pick').textContent = 'Pending ' + (d === t ? 'today' : new Date(d + 'T00:00').toLocaleDateString('en-GB', {day:'numeric', month:'short', year:'numeric'})) + ' ▾';
+  $('pick').textContent = (d === t ? 'today' : new Date(d + 'T00:00').toLocaleDateString('en-GB', {day:'numeric', month:'short', year:'numeric'})) + ' ▾';
   fill('today', open.filter(v => v.work_date === d), 'Nothing pending for this day.');
-  fill('completed', visits.filter(v => v.done && (v.done_date || v.work_date) === d), 'Nothing completed on this day.');
+  fill('completed', live.filter(v => v.done && (v.done_date === d || v.work_date === d)), 'Nothing completed on this day.');
   calendar(open, t, d);
   const late = open.filter(v => v.work_date && v.work_date < t), none = open.filter(v => !v.work_date);
   fill('late', late, ''); fill('nodate', none, '');
@@ -175,7 +228,7 @@ function calendar(open, t, d){
     b.type = 'button';
     b.className = (date === t ? 'now ' : '') + (date === d ? 'sel' : '');
     b.append(String(day), Object.assign(document.createElement('small'), {textContent: n ? n + ' due' : ''}));
-    b.onclick = () => { sel = date === t ? null : date; render(); };
+    b.onclick = () => { sel = date === t ? null : date; showCal(false); render(); };
     cells.push(b);
   }
   $('grid').replaceChildren(...cells);
@@ -188,11 +241,15 @@ function move(step){
 }
 $('prev').onclick = () => move(-1);
 $('next').onclick = () => move(1);
+function showCal(open){
+  $('cal').hidden = !open;
+  $('pick').setAttribute('aria-expanded', open);
+}
 $('pick').onclick = () => {
-  $('cal').hidden = !$('cal').hidden;
-  $('pick').setAttribute('aria-expanded', !$('cal').hidden);
-  if ($('cal').hidden) { sel = null; shown = todayStr().slice(0,7); render(); }
+  if ($('cal').hidden) { shown = (sel || todayStr()).slice(0,7); render(); }
+  showCal($('cal').hidden);
 };
+$('back').onclick = () => { sel = null; showCal(false); render(); };
 
 async function load(){
   const {data, error} = await db.from('visits').select('*').order('created_at');
@@ -207,7 +264,6 @@ async function change(query){
 }
 
 $('type').onchange = () => $('otherWrap').hidden = $('type').value !== 'Other';
-$('day').onchange = render;
 
 $('add').onsubmit = async e => {
   e.preventDefault();
@@ -217,12 +273,11 @@ $('add').onsubmit = async e => {
   if (!v.name && !v.phone && !v.work_date && !v.work_type) return say('Fill in at least one detail.');
   const {error} = await db.from('visits').insert(v);
   if (error) return say('Not saved: ' + error.message);
-  $('day').value = v.work_date || v.entry_date || todayStr();
   e.target.reset(); $('entry').value = todayStr(); $('otherWrap').hidden = true;
   await load();
 };
 
-$('entry').value = $('day').value = todayStr();
+$('entry').value = todayStr();
 if (APP_KEY) { $('app').hidden = false; load(); } else $('unlock').hidden = false;
 $('unlock').onsubmit = async e => {
   e.preventDefault();
@@ -233,7 +288,7 @@ $('unlock').onsubmit = async e => {
   try { localStorage.setItem('visitKey', key); } catch {}
   location.reload();
 };
-setInterval(() => { if (APP_KEY && !document.hidden && !document.querySelector('.acts input')) load(); }, 30000);
+setInterval(() => { if (APP_KEY && !document.hidden && !document.querySelector('.row input')) load(); }, 30000);
 </script>
 </body>
 </html>
