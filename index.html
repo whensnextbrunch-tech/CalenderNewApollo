@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Visit calendar</title>
+<style>
+:root{color-scheme:light;--bg:#eef3f2;--card:#fff;--ink:#14302e;--mute:#5b7471;--line:#cfdcda;--main:#0f6e66;--late:#b3372f}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0e1b1a;--card:#152725;--ink:#e3efed;--mute:#93aca9;--line:#2b4441;--main:#2f9d92;--late:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:16px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+@media(max-width:760px){main{grid-template-columns:1fr}.right{order:-1}}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+h2{font-size:1.1rem;margin:0 0 10px}
+label{display:block;font-size:.85rem;color:var(--mute);margin-bottom:8px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px}
+label input,label select{display:block;width:100%}
+button{cursor:pointer}
+.primary{background:var(--main);border-color:var(--main);color:#fff;width:100%}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.row{display:flex;gap:10px;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
+.row small{display:block;color:var(--mute)}
+.row.done b{text-decoration:line-through}
+.acts{display:flex;gap:6px;align-self:center}
+.late h3{color:var(--late)}
+h3{font-size:.95rem;margin:16px 0 4px}
+.right h2{font-size:1.5rem}
+#msg{color:var(--late);text-align:center;margin:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<p id="msg" role="alert"></p>
+
+<main id="app">
+  <div>
+    <section>
+      <h2>Add visit</h2>
+      <form id="add">
+        <label>Patient name<input id="name"></label>
+        <label>Phone number<input id="phone" type="tel"></label>
+        <div class="two">
+          <label>Date of entry<input id="entry" type="date"></label>
+          <label>Date of work<input id="work" type="date"></label>
+        </div>
+        <label>Type of work<select id="type">
+          <option value="">Not set</option>
+          <option>Physio</option><option>Strapping</option><option>MRI</option>
+          <option>Xray</option><option>Procedure</option><option>Other</option>
+        </select></label>
+        <label id="otherWrap" hidden>Other type<input id="other"></label>
+        <button class="primary">Add visit</button>
+      </form>
+    </section>
+    <section style="margin-top:16px">
+      <h2>Log for the day</h2>
+      <label>Day<input id="day" type="date"></label>
+      <div id="log"></div>
+    </section>
+  </div>
+  <section class="right">
+    <h2>Pending today</h2>
+    <div id="today"></div>
+    <div class="late" id="lateWrap"><h3>Overdue</h3><div id="late"></div></div>
+    <div id="noneWrap"><h3>No work date yet</h3><div id="nodate"></div></div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Fill these in from Supabase > Project Settings > API (anon key only, never service_role)
+const SUPABASE_URL = 'https://dmsuepwslolydzutcthd.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_Hkmb_8i2Zcwx4qQwohwVeQ_xAm9yn4l';
+
+const $ = id => document.getElementById(id);
+// The private key is the part after # in your bookmark. Never write it in this file.
+const APP_KEY = decodeURIComponent(location.hash.slice(1));
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: {persistSession: false},
+  global: {headers: {'x-app-key': APP_KEY}}
+});
+const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,10); };
+let visits = [];
+const say = t => $('msg').textContent = t || '';
+
+function row(v){
+  const el = document.createElement('div');
+  el.className = 'row' + (v.done ? ' done' : '');
+  const info = document.createElement('div');
+  const b = document.createElement('b'); b.textContent = v.name || 'No name';
+  const s = document.createElement('small');
+  s.textContent = [v.work_type, v.phone, v.work_date ? 'Work ' + v.work_date : '', v.entry_date ? 'Entered ' + v.entry_date : ''].filter(Boolean).join(', ');
+  info.append(b, s);
+  const acts = document.createElement('div'); acts.className = 'acts';
+  const done = document.createElement('button');
+  done.textContent = v.done ? 'Undo' : 'Done';
+  done.onclick = () => change(db.from('visits').update({done: !v.done}).eq('id', v.id));
+  const del = document.createElement('button');
+  del.textContent = 'Delete';
+  del.onclick = async () => {
+    const pin = prompt('Password to delete ' + (v.name || 'this visit'));
+    if (pin === null) return;
+    const {data, error} = await db.rpc('delete_visit', {visit_id: v.id, pin});
+    if (error || !data) return say(error ? 'Not deleted: ' + error.message : 'Wrong password. Not deleted.');
+    await load();
+  };
+  acts.append(done, del);
+  el.append(info, acts);
+  return el;
+}
+
+function fill(id, list, empty){
+  $(id).replaceChildren(...list.map(row));
+  if (!list.length) $(id).textContent = empty;
+}
+
+function render(){
+  const t = todayStr(), day = $('day').value, open = visits.filter(v => !v.done);
+  fill('log', visits.filter(v => (v.work_date || v.entry_date) === day), 'No visits for this day.');
+  fill('today', open.filter(v => v.work_date === t), 'Nothing pending today.');
+  const late = open.filter(v => v.work_date && v.work_date < t), none = open.filter(v => !v.work_date);
+  fill('late', late, ''); fill('nodate', none, '');
+  $('lateWrap').hidden = !late.length; $('noneWrap').hidden = !none.length;
+}
+
+async function load(){
+  const {data, error} = await db.from('visits').select('*').order('created_at');
+  if (error) return say('Could not load: ' + error.message);
+  say(); visits = data; render();
+}
+
+async function change(query){
+  const {error} = await query;
+  if (error) return say('Not saved: ' + error.message);
+  await load();
+}
+
+$('type').onchange = () => $('otherWrap').hidden = $('type').value !== 'Other';
+$('day').onchange = render;
+
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const type = $('type').value === 'Other' ? $('other').value.trim() || 'Other' : $('type').value;
+  const v = {name: $('name').value.trim(), phone: $('phone').value.trim(),
+    entry_date: $('entry').value || null, work_date: $('work').value || null, work_type: type};
+  if (!v.name && !v.phone && !v.work_date && !v.work_type) return say('Fill in at least one detail.');
+  const {error} = await db.from('visits').insert(v);
+  if (error) return say('Not saved: ' + error.message);
+  $('day').value = v.work_date || v.entry_date || todayStr();
+  e.target.reset(); $('entry').value = todayStr(); $('otherWrap').hidden = true;
+  await load();
+};
+
+$('entry').value = $('day').value = todayStr();
+if (APP_KEY) load(); else { $('app').hidden = true; say('Open this page using your private bookmark link.'); }
+setInterval(() => { if (APP_KEY && !document.hidden) load(); }, 30000);
+</script>
+</body>
+</html>
