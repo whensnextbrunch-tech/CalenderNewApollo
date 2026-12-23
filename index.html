@@ -24,12 +24,18 @@ button{cursor:pointer}
 .row{display:flex;gap:10px;justify-content:space-between;border-top:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}
 .row small{display:block;color:var(--mute)}
 .row.done b{text-decoration:line-through}
-.acts{display:flex;gap:6px;align-self:center}
+.acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;align-self:center}
 .late h3{color:var(--late)}
 h3{font-size:.95rem;margin:16px 0 4px}
 .right h2{font-size:1.5rem}
 #msg{color:var(--late);text-align:center;margin:8px}
 [hidden]{display:none!important}
+.nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+#grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+#grid button{padding:4px 0;min-height:44px}
+#grid button.now{border:2px solid var(--main)}
+#grid button.sel{background:var(--main);color:#fff}
+#grid small{display:block;font-size:.7rem;min-height:1em}
 </style>
 </head>
 <body>
@@ -67,8 +73,13 @@ h3{font-size:.95rem;margin:16px 0 4px}
     </section>
   </div>
   <section class="right">
-    <h2>Pending today</h2>
+    <h2><button id="pick" type="button" aria-expanded="false">Pending today ▾</button></h2>
+    <div id="cal" hidden>
+      <div class="nav"><button type="button" id="prev" aria-label="Previous month">‹</button><b id="month"></b><button type="button" id="next" aria-label="Next month">›</button></div>
+      <div id="grid"></div>
+    </div>
     <div id="today"></div>
+    <h3>Completed work</h3><div id="completed"></div>
     <div class="late" id="lateWrap"><h3>Overdue</h3><div id="late"></div></div>
     <div id="noneWrap"><h3>No work date yet</h3><div id="nodate"></div></div>
   </section>
@@ -90,6 +101,7 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
 });
 const todayStr = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset()*6e4).toISOString().slice(0,10); };
 let visits = [];
+let sel = null, shown = todayStr().slice(0,7);  // sel null means today
 const say = t => $('msg').textContent = t || '';
 
 function row(v){
@@ -103,7 +115,7 @@ function row(v){
   const acts = document.createElement('div'); acts.className = 'acts';
   const done = document.createElement('button');
   done.textContent = v.done ? 'Undo' : 'Done';
-  done.onclick = () => change(db.from('visits').update({done: !v.done}).eq('id', v.id));
+  done.onclick = () => change(db.from('visits').update({done: !v.done, done_date: v.done ? null : todayStr()}).eq('id', v.id));
   const del = document.createElement('button');
   del.textContent = 'Delete';
   del.onclick = async () => {
@@ -113,7 +125,22 @@ function row(v){
     if (error || !data) return say(error ? 'Not deleted: ' + error.message : 'Wrong password. Not deleted.');
     await load();
   };
-  acts.append(done, del);
+  acts.append(done);
+  if (!v.done){
+    const later = document.createElement('button');
+    later.textContent = 'Postpone';
+    later.onclick = () => {
+      const date = Object.assign(document.createElement('input'), {type: 'date', value: v.work_date || todayStr()});
+      date.setAttribute('aria-label', 'New work date');
+      const save = Object.assign(document.createElement('button'), {textContent: 'Save date'});
+      const cancel = Object.assign(document.createElement('button'), {textContent: 'Cancel'});
+      save.onclick = () => date.value && change(db.from('visits').update({work_date: date.value}).eq('id', v.id));
+      cancel.onclick = render;
+      acts.replaceChildren(date, save, cancel);
+    };
+    acts.append(later);
+  }
+  acts.append(del);
   el.append(info, acts);
   return el;
 }
@@ -126,11 +153,46 @@ function fill(id, list, empty){
 function render(){
   const t = todayStr(), day = $('day').value, open = visits.filter(v => !v.done);
   fill('log', visits.filter(v => (v.work_date || v.entry_date) === day), 'No visits for this day.');
-  fill('today', open.filter(v => v.work_date === t), 'Nothing pending today.');
+  const d = sel || t;
+  $('pick').textContent = 'Pending ' + (d === t ? 'today' : new Date(d + 'T00:00').toLocaleDateString('en-GB', {day:'numeric', month:'short', year:'numeric'})) + ' ▾';
+  fill('today', open.filter(v => v.work_date === d), 'Nothing pending for this day.');
+  fill('completed', visits.filter(v => v.done && (v.done_date || v.work_date) === d), 'Nothing completed on this day.');
+  calendar(open, t, d);
   const late = open.filter(v => v.work_date && v.work_date < t), none = open.filter(v => !v.work_date);
   fill('late', late, ''); fill('nodate', none, '');
   $('lateWrap').hidden = !late.length; $('noneWrap').hidden = !none.length;
 }
+
+function calendar(open, t, d){
+  const [y, m] = shown.split('-').map(Number);
+  $('month').textContent = new Date(y, m-1).toLocaleDateString('en-GB', {month:'long', year:'numeric'});
+  const cells = ['Mo','Tu','We','Th','Fr','Sa','Su'].map(n => Object.assign(document.createElement('span'), {textContent: n}));
+  for (let i = (new Date(y, m-1, 1).getDay() + 6) % 7; i > 0; i--) cells.push(document.createElement('span'));
+  for (let day = 1; day <= new Date(y, m, 0).getDate(); day++){
+    const date = shown + '-' + String(day).padStart(2,'0');
+    const n = open.filter(v => v.work_date === date).length;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = (date === t ? 'now ' : '') + (date === d ? 'sel' : '');
+    b.append(String(day), Object.assign(document.createElement('small'), {textContent: n ? n + ' due' : ''}));
+    b.onclick = () => { sel = date === t ? null : date; render(); };
+    cells.push(b);
+  }
+  $('grid').replaceChildren(...cells);
+}
+
+function move(step){
+  const [y, m] = shown.split('-').map(Number), x = new Date(y, m-1+step);
+  shown = x.getFullYear() + '-' + String(x.getMonth()+1).padStart(2,'0');
+  render();
+}
+$('prev').onclick = () => move(-1);
+$('next').onclick = () => move(1);
+$('pick').onclick = () => {
+  $('cal').hidden = !$('cal').hidden;
+  $('pick').setAttribute('aria-expanded', !$('cal').hidden);
+  if ($('cal').hidden) { sel = null; shown = todayStr().slice(0,7); render(); }
+};
 
 async function load(){
   const {data, error} = await db.from('visits').select('*').order('created_at');
@@ -171,7 +233,7 @@ $('unlock').onsubmit = async e => {
   try { localStorage.setItem('visitKey', key); } catch {}
   location.reload();
 };
-setInterval(() => { if (APP_KEY && !document.hidden) load(); }, 30000);
+setInterval(() => { if (APP_KEY && !document.hidden && !document.querySelector('.acts input')) load(); }, 30000);
 </script>
 </body>
 </html>
